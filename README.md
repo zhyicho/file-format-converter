@@ -1,3 +1,13 @@
+---
+title: 文件格式转换工具
+emoji: 📄
+colorFrom: blue
+colorTo: purple
+sdk: docker
+app_port: 7860
+pinned: false
+---
+
 # 文件格式转换工具 · FileFormatConverter
 
 > 一个**本地运行、带图形界面**的文档格式转换工具，支持 **PDF / Word / Excel / PPT / Markdown 任意互转**。上传 → 选目标格式 → 一键转换 → 下载，**全程在本机完成、不上传云端**，隐私安全。

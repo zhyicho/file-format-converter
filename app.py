@@ -24,6 +24,31 @@ STATIC_DIR = Path(os.environ.get("CONVERTER_STATIC_DIR", str(BASE_DIR / "static"
 OUTPUT_DIR = Path(os.environ.get("CONVERTER_OUTPUT_DIR", str(BASE_DIR / "outputs")))
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
+# 公网部署防护：单文件大小上限（可通过环境变量 MAX_UPLOAD_MB 调整），结果保留时长
+MAX_UPLOAD_BYTES = int(os.environ.get("MAX_UPLOAD_MB", "50")) * 1024 * 1024
+RESULT_TTL_SECONDS = int(os.environ.get("RESULT_TTL_HOURS", "2")) * 3600
+
+
+def _cleanup_expired() -> None:
+    """删除超过保留时长的历史转换批次，避免磁盘被占满。"""
+    import shutil
+    import time
+
+    now = time.time()
+    if not OUTPUT_DIR.exists():
+        return
+    for child in OUTPUT_DIR.iterdir():
+        try:
+            if child.is_dir() and now - child.stat().st_mtime > RESULT_TTL_SECONDS:
+                shutil.rmtree(child, ignore_errors=True)
+            elif child.is_file() and child.suffix == ".zip" and now - child.stat().st_mtime > RESULT_TTL_SECONDS:
+                child.unlink(missing_ok=True)
+        except Exception:  # noqa: BLE001
+            continue
+
+
+_cleanup_expired()  # 服务启动时先清一轮旧批次
+
 app = FastAPI(title="文件格式转换工具")
 app.mount("/files", StaticFiles(directory=str(OUTPUT_DIR)), name="files")
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -61,6 +86,8 @@ async def convert_files(files: list[UploadFile] = File(...), out_format: str = F
     if not files:
         raise HTTPException(400, "请至少选择一个文件")
 
+    _cleanup_expired()  # 每次请求顺手清理过期批次，防止磁盘占满
+
     batch_id = uuid.uuid4().hex[:12]
     batch_dir = OUTPUT_DIR / batch_id
     batch_dir.mkdir(parents=True, exist_ok=True)
@@ -83,7 +110,12 @@ async def convert_files(files: list[UploadFile] = File(...), out_format: str = F
         assets_dir.mkdir(parents=True, exist_ok=True)
 
         src_path = item_dir / ("source" + ext)
-        src_path.write_bytes(await uf.read())
+        data = await uf.read()
+        if len(data) > MAX_UPLOAD_BYTES:
+            item["error"] = f"文件过大（超过 {MAX_UPLOAD_BYTES // 1024 // 1024}MB 上限），已跳过"
+            results.append(item)
+            continue
+        src_path.write_bytes(data)
 
         doc_name = _safe_stem(name)
         out_name = doc_name + out_ext
