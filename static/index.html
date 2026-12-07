@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>文件格式转换工具</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="hero">
+      <h1>文件格式转换工具</h1>
+      <p class="subtitle">PDF / Word / Excel / PPT / Markdown 任意互转，自动识别输入格式</p>
+    </header>
+
+    <!-- 上传区 -->
+    <section class="card">
+      <div id="dropZone" class="drop-zone">
+        <div class="dz-icon">📄</div>
+        <p class="dz-title">点击选择文件，或把文件拖到这里（可多选）</p>
+        <p class="dz-hint">支持：PDF、Word(.docx)、Excel(.xlsx)、PPT(.pptx)、Markdown(.md)</p>
+        <input type="file" id="fileInput" multiple
+               accept=".pdf,.docx,.xlsx,.pptx,.md,.markdown" hidden />
+      </div>
+
+      <ul id="fileList" class="file-list"></ul>
+    </section>
+
+    <!-- 目标格式 -->
+    <section class="card">
+      <div class="format-head">
+        <span class="label">转出为</span>
+        <span class="label-hint">（每次转换统一一种目标格式）</span>
+      </div>
+      <div id="formatSelector" class="format-selector">
+        <button class="fmt-btn active" data-fmt="md">Markdown</button>
+        <button class="fmt-btn" data-fmt="docx">Word</button>
+        <button class="fmt-btn" data-fmt="xlsx">Excel</button>
+        <button class="fmt-btn" data-fmt="pptx">PPT</button>
+        <button class="fmt-btn" data-fmt="pdf">PDF</button>
+      </div>
+      <button id="convertBtn" class="primary-btn" disabled>开始转换</button>
+      <div id="statusText" class="status-text"></div>
+    </section>
+
+    <!-- 结果 -->
+    <section id="resultCard" class="card hidden">
+      <div class="result-head">
+        <h2>转换结果</h2>
+        <a id="batchDownloadBtn" class="primary-btn small hidden" download>全部下载(zip)</a>
+      </div>
+      <ul id="resultList" class="result-list"></ul>
+    </section>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
