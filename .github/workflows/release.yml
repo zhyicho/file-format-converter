@@ -1,0 +1,105 @@
+name: Build Release
+
+# 触发：手动运行，或推送 v* 标签
+# 在 GitHub 的服务器上构建 macOS(.app) 与 Windows(.exe)，再发布到 Release，
+# 不受本地网络上传速度限制。
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller
+      - name: Build .app
+        run: |
+          pyinstaller --noconfirm --windowed --name "FileFormatConverter" \
+            --add-data "static:static" \
+            --exclude-module onnxruntime \
+            --collect-all pymupdf --collect-all docx --collect-all pptx \
+            --collect-all openpyxl --collect-all reportlab --collect-all multipart \
+            --hidden-import app --hidden-import converters \
+            --hidden-import converters.dispatch --hidden-import converters.pdf_to_md \
+            --hidden-import converters.docx_to_md --hidden-import converters.xlsx_to_md \
+            --hidden-import converters.pptx_to_md --hidden-import converters.md_to_docx \
+            --hidden-import converters.md_to_xlsx --hidden-import converters.md_to_pptx \
+            --hidden-import converters.md_to_pdf --hidden-import converters.markdown_parser \
+            --hidden-import uvicorn.lifespan.on --hidden-import uvicorn.loops.auto \
+            --hidden-import uvicorn.loops.asyncio --hidden-import uvicorn.protocols.http.auto \
+            --hidden-import uvicorn.protocols.http.h11_impl --hidden-import uvicorn.protocols.websockets.auto \
+            launcher.py
+          # 精简：剔除用不到的 onnxruntime / 版面模型
+          rm -rf "dist/FileFormatConverter.app/Contents/Frameworks/onnxruntime" || true
+          find "dist/FileFormatConverter.app/Contents" -iname "*.onnx" -delete || true
+          find "dist/FileFormatConverter.app/Contents" -type d -name layout -prune -exec rm -rf {} + || true
+          xattr -cr "dist/FileFormatConverter.app" || true
+          codesign --force --deep -s - "dist/FileFormatConverter.app" || true
+          ditto -c -k --sequesterRsrc --keepParent "dist/FileFormatConverter.app" "FileFormatConverter-macOS.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: FileFormatConverter-macOS.zip
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller
+      - name: Build .exe
+        shell: bash
+        run: |
+          pyinstaller --noconfirm --onefile --windowed --name FileFormatConverter \
+            --add-data "static;static" \
+            --exclude-module onnxruntime \
+            --collect-all pymupdf --collect-all docx --collect-all pptx \
+            --collect-all openpyxl --collect-all reportlab --collect-all multipart \
+            --hidden-import app --hidden-import converters \
+            --hidden-import converters.dispatch --hidden-import converters.pdf_to_md \
+            --hidden-import converters.docx_to_md --hidden-import converters.xlsx_to_md \
+            --hidden-import converters.pptx_to_md --hidden-import converters.md_to_docx \
+            --hidden-import converters.md_to_xlsx --hidden-import converters.md_to_pptx \
+            --hidden-import converters.md_to_pdf --hidden-import converters.markdown_parser \
+            launcher.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/FileFormatConverter.exe
+
+  release:
+    needs: [build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: "v1.0.0 · 首个版本"
+          draft: false
+          generate_release_notes: false
+          files: |
+            artifacts/macos/FileFormatConverter-macOS.zip
+            artifacts/windows/FileFormatConverter.exe
