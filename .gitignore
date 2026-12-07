@@ -11,3 +11,7 @@ resources/icon.iconset/
 .DS_Store
 *.log
 app.log
+
+# 发布用大文件（走 Release，不进仓库）
+FileFormatConverter-macOS.zip
+*.zip
