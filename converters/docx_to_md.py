@@ -43,40 +43,64 @@ def _iter_block_items(parent):
             yield Table(child, parent)
 
 
-def _save_images_in_para(para, doc, assets_dir: str, doc_name: str, img_state: dict) -> list[str]:
-    """导出段落中的内嵌图片，返回 Markdown 图片引用列表。"""
-    results = []
-    for blip in para._element.findall(".//" + qn("a:blip")):
-        r_id = blip.get(qn("r:embed"))
-        if not r_id:
-            continue
-        part = doc.part.related_parts.get(r_id)
-        if part is None:
-            continue
-        img_state["count"] += 1
-        ext = os.path.splitext(str(part.partname))[1].lstrip(".") or "png"
-        fname = f"{doc_name}_img{img_state['count']}.{ext}"
-        with open(os.path.join(assets_dir, fname), "wb") as f:
-            f.write(part.blob)
-        results.append(f"![图片](assets/{fname})")
-    return results
+def _save_blip(blip, doc, assets_dir: str, doc_name: str, img_state: dict) -> str | None:
+    """把一枚 a:blip 图片导出为独立文件，返回 Markdown 引用；失败返回 None。"""
+    r_id = blip.get(qn("r:embed"))
+    if not r_id:
+        return None
+    part = doc.part.related_parts.get(r_id)
+    if part is None:
+        return None
+    img_state["count"] += 1
+    ext = os.path.splitext(str(part.partname))[1].lstrip(".") or "png"
+    fname = f"{doc_name}_img{img_state['count']}.{ext}"
+    with open(os.path.join(assets_dir, fname), "wb") as f:
+        f.write(part.blob)
+    return f"![图片](assets/{fname})"
 
 
 def _para_to_md(para, doc, assets_dir: str, doc_name: str, img_state: dict) -> str:
-    text = (para.text or "").strip()
+    """按 run 在段落中的真实顺序输出文字与图片。
+
+    旧实现把整段文字放在前面、图片一律追加到段尾，段内「文字-图-文字」
+    混排时图片必错位。这里按 run 顺序处理，图片前的文字先输出。
+    """
     style_name = para.style.name if (para.style and para.style.name) else ""
     heading = HEADING_MAP.get(style_name)
-    imgs = _save_images_in_para(para, doc, assets_dir, doc_name, img_state)
+    is_list = "List" in style_name or "列表" in style_name
 
-    out = []
-    if heading and text:
-        out.append(f"{heading} {text}")
-    elif ("List" in style_name or "列表" in style_name) and text:
-        out.append(f"- {text}")
-    elif text:
-        out.append(text)
+    out: list[str] = []  # 文字段落与图片引用，按真实顺序
+    buf: list[str] = []  # 当前文字缓冲
+    styled = False       # 标题/列表样式只作用于首段文字
 
-    out.extend(imgs)
+    def flush_text() -> None:
+        nonlocal styled
+        text = "".join(buf).strip()
+        buf.clear()
+        if not text:
+            return
+        if heading and not styled:
+            out.append(f"{heading} {text}")
+        elif is_list and not styled:
+            out.append(f"- {text}")
+        else:
+            out.append(text)
+        styled = True
+
+    # findall(".//w:r") 覆盖超链接等容器内的 run，且按文档顺序返回
+    for run in para._element.findall(".//" + qn("w:r")):
+        for child in run.iterchildren():
+            if child.tag == qn("w:t"):
+                buf.append(child.text or "")
+            elif child.tag == qn("w:br"):
+                buf.append(" ")
+            elif child.tag in (qn("w:drawing"), qn("w:pict")):
+                flush_text()  # 图片前的文字先输出，图片紧随其后
+                for blip in child.findall(".//" + qn("a:blip")):
+                    ref = _save_blip(blip, doc, assets_dir, doc_name, img_state)
+                    if ref:
+                        out.append(ref)
+    flush_text()
     return "\n\n".join(out)
 
 

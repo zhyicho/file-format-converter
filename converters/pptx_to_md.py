@@ -50,7 +50,15 @@ def pptx_to_md(pptx_path: str, assets_dir: str, doc_name: str) -> str:
         slide_no += 1
         parts.append(f"## 第 {slide_no} 页")
 
-        for shape in _iter_shapes(slide.shapes):
+        # 按视觉位置（先上后下、再左后右）排序形状：
+        # slide.shapes 默认是 z-order（添加顺序），与阅读顺序无关，
+        # 直接遍历会让后添加的图片排到说明文字之后，造成图文错位。
+        shapes = sorted(
+            _iter_shapes(slide.shapes),
+            key=lambda s: (s.top if s.top is not None else 0,
+                           s.left if s.left is not None else 0),
+        )
+        for shape in shapes:
             # 表格
             if getattr(shape, "has_table", False) and shape.has_table:
                 md_tbl = _table_md(shape)

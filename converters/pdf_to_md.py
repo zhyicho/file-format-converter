@@ -1,7 +1,11 @@
 """PDF -> Markdown 转换（基于 PyMuPDF / fitz）。
 
-按 PDF 中内容的自然排列顺序，逐块输出文字与图片，尽量还原原始阅读顺序，
+按页面视觉位置（先上后下、再左后右）逐块输出文字与图片，
 并将页面内嵌图片导出为独立文件，用 Markdown 图片语法引用。
+
+注意：get_text("dict") 默认按 PDF 内容流顺序返回 blocks，而图片常在内容流
+末尾统一绘制，与视觉位置不一致。必须加 sort=True 按视觉位置排序，
+否则图片会错位到页首/页尾。
 """
 
 import os
@@ -24,7 +28,8 @@ def pdf_to_md(pdf_path: str, assets_dir: str, doc_name: str) -> str:
     img_count = 0
 
     for page_index, page in enumerate(doc):
-        page_dict = page.get_text("dict")
+        # sort=True：按视觉位置（y 再 x）排序 blocks，避免图片块按内容流顺序错位
+        page_dict = page.get_text("dict", sort=True)
         for block in page_dict.get("blocks", []):
             btype = block.get("type", 0)
 

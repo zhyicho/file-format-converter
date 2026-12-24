@@ -61,12 +61,12 @@ def _safe_stem(name: str) -> str:
 
 
 def _out_files(item_dir: Path) -> list[Path]:
-    """某个文件的输出产物（排除 source 与 assets 目录）。"""
+    """某个文件的输出产物（排除 _input 源文件、assets 目录与 zip 打包）。"""
     outs = []
     for p in item_dir.iterdir():
         if not p.is_file():
             continue
-        if p.name.startswith("source."):
+        if p.name.startswith("_input."):
             continue
         if p.suffix == ".zip":
             continue
@@ -109,7 +109,7 @@ async def convert_files(files: list[UploadFile] = File(...), out_format: str = F
         assets_dir = item_dir / "assets"
         assets_dir.mkdir(parents=True, exist_ok=True)
 
-        src_path = item_dir / ("source" + ext)
+        src_path = item_dir / ("_input" + ext)
         data = await uf.read()
         if len(data) > MAX_UPLOAD_BYTES:
             item["error"] = f"文件过大（超过 {MAX_UPLOAD_BYTES // 1024 // 1024}MB 上限），已跳过"

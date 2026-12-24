@@ -50,29 +50,38 @@ def md_to_pptx(md: str, out_path: str, assets_dir: str) -> None:
             run.font.size = Pt(28)
             run.font.bold = True
 
+        # 流式布局：按 block 真实顺序从上到下排放。
+        # 旧实现把整页文字塞进一个文本框、表格/图片却从同一起点叠加定位，
+        # 导致图文重叠、图片与说明文字分家。这里文字与图片共用同一个 cy 游标，
+        # 遇到表格/图片时关闭当前文本框，后续文字另起新框。
         cy = Inches(1.5)
-        cbox = slide.shapes.add_textbox(left, cy, width, prs.slide_height - cy - Inches(0.5))
-        ctf = cbox.text_frame
-        ctf.word_wrap = True
-        used = False
+        state = {"tf": None, "used": False}
+
+        def add_text(text: str) -> None:
+            nonlocal cy
+            if state["tf"] is None:
+                box = slide.shapes.add_textbox(left, cy, width, Inches(0.5))
+                state["tf"] = box.text_frame
+                state["tf"].word_wrap = True
+                state["used"] = False
+            tf = state["tf"]
+            p = tf.paragraphs[0] if not state["used"] else tf.add_paragraph()
+            state["used"] = True
+            p.text = text
+            p.font.size = Pt(16)
+            cy += Inches(0.4)  # 行高估算，保证后续元素顺序往下排
 
         for b in s["blocks"]:
             t = b["type"]
             if t in ("para", "blockquote", "code"):
                 text = strip_emphasis(b.get("text", ""))
-                if not text:
-                    continue
-                p = ctf.paragraphs[0] if not used else ctf.add_paragraph()
-                used = True
-                p.text = text
-                p.font.size = Pt(16)
+                if text:
+                    add_text(text)
             elif t in ("bullet", "ordered"):
                 for it in b["items"]:
-                    p = ctf.paragraphs[0] if not used else ctf.add_paragraph()
-                    used = True
-                    p.text = "• " + strip_emphasis(it)
-                    p.font.size = Pt(16)
+                    add_text("• " + strip_emphasis(it))
             elif t == "table":
+                state["tf"] = None  # 后续文字另起文本框，避免与表格重叠
                 rows = b["rows"]
                 ncol = max(len(r) for r in rows)
                 nrow = len(rows)
@@ -84,6 +93,7 @@ def md_to_pptx(md: str, out_path: str, assets_dir: str) -> None:
                         tbl.cell(ri, ci).text = strip_emphasis(row[ci] if ci < len(row) else "")
                 cy += Inches(0.4) * nrow + Inches(0.2)
             elif t == "image":
+                state["tf"] = None
                 p = os.path.join(assets_dir, os.path.basename(b["src"]))
                 if os.path.exists(p):
                     try:

@@ -1,73 +1,54 @@
 // 文件格式转换工具 —— 前端交互
+// 所有文件名/后端返回文本一律通过 textContent 写入，避免文件名注入执行脚本。
+
 const dropZone = document.getElementById('dropZone');
 const fileInput = document.getElementById('fileInput');
 const fileListEl = document.getElementById('fileList');
+const queueHead = document.getElementById('queueHead');
+const queueSummary = document.getElementById('queueSummary');
+const clearAllBtn = document.getElementById('clearAll');
 const convertBtn = document.getElementById('convertBtn');
 const statusText = document.getElementById('statusText');
 const resultCard = document.getElementById('resultCard');
 const resultListEl = document.getElementById('resultList');
+const resultSummary = document.getElementById('resultSummary');
 const batchDownloadBtn = document.getElementById('batchDownloadBtn');
+const againBtn = document.getElementById('againBtn');
 
-const SUPPORTED = {
-  pdf: 'PDF', docx: 'Word', xlsx: 'Excel', pptx: 'PPT', md: 'MD', markdown: 'MD',
+const FORMATS = {
+  md:     { label: 'Markdown', ext: '.md' },
+  docx:   { label: 'Word',     ext: '.docx' },
+  xlsx:   { label: 'Excel',    ext: '.xlsx' },
+  pptx:   { label: 'PPT',      ext: '.pptx' },
+  pdf:    { label: 'PDF',      ext: '.pdf' },
 };
 
-let selectedFiles = [];     // File[]
-let outFormat = 'md';       // 目标格式
+const TARGET_BADGE = { md: 'MD', docx: 'W', xlsx: 'X', pptx: 'P', pdf: 'PDF' };
 
-// —— 选择文件 ——
-dropZone.addEventListener('click', () => fileInput.click());
-fileInput.addEventListener('change', () => {
-  addFiles(fileInput.files);
-  fileInput.value = '';
-});
-['dragenter', 'dragover'].forEach((e) =>
-  dropZone.addEventListener(e, (ev) => { ev.preventDefault(); dropZone.classList.add('dragover'); })
-);
-['dragleave', 'drop'].forEach((e) =>
-  dropZone.addEventListener(e, (ev) => { ev.preventDefault(); dropZone.classList.remove('dragover'); })
-);
-dropZone.addEventListener('drop', (ev) => addFiles(ev.dataTransfer.files));
+const SUPPORTED = {
+  pdf: { label: 'PDF',   badge: 'PDF' },
+  docx: { label: 'Word', badge: 'W' },
+  xlsx: { label: 'Excel', badge: 'X' },
+  pptx: { label: 'PPT',  badge: 'P' },
+  md: { label: 'MD', badge: 'MD' },
+  markdown: { label: 'MD', badge: 'MD' },
+};
+
+let entries = [];      // { file, ext, supported, reason }
+let outFormat = 'md';
+let converting = false;
+
+// ---------- 小工具 ----------
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text != null) node.textContent = text;
+  return node;
+}
 
 function extOf(name) {
-  const m = name.toLowerCase().match(/\.([a-z0-9]+)$/);
+  const m = String(name).toLowerCase().match(/\.([a-z0-9]+)$/);
   return m ? m[1] : '';
-}
-
-function addFiles(fileList) {
-  const skipped = [];
-  for (const f of fileList) {
-    if (SUPPORTED[extOf(f.name)]) {
-      selectedFiles.push(f);
-    } else {
-      skipped.push(f.name);
-    }
-  }
-  if (skipped.length) setStatus('已忽略不支持的文件：' + skipped.join('、'), true);
-  else setStatus('');
-  renderFiles();
-}
-
-function renderFiles() {
-  fileListEl.innerHTML = '';
-  selectedFiles.forEach((f, i) => {
-    const li = document.createElement('li');
-    li.className = 'file-item';
-    const ext = extOf(f.name);
-    li.innerHTML = `
-      <span class="type-badge">${SUPPORTED[ext] || '?'}</span>
-      <span class="file-name" title="${f.name}">${f.name}</span>
-      <span class="file-size">${fmtSize(f.size)}</span>
-      <button class="remove-btn" title="移除" data-i="${i}">×</button>`;
-    fileListEl.appendChild(li);
-  });
-  fileListEl.querySelectorAll('.remove-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      selectedFiles.splice(Number(btn.dataset.i), 1);
-      renderFiles();
-    });
-  });
-  convertBtn.disabled = selectedFiles.length === 0;
 }
 
 function fmtSize(bytes) {
@@ -81,24 +62,177 @@ function setStatus(text, isError) {
   statusText.classList.toggle('error', !!isError);
 }
 
-// —— 目标格式选择 ——
-document.querySelectorAll('.fmt-btn').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    document.querySelectorAll('.fmt-btn').forEach((b) => b.classList.remove('active'));
-    btn.classList.add('active');
-    outFormat = btn.dataset.fmt;
+function validEntries() {
+  return entries.filter((e) => e.supported);
+}
+
+// ---------- 选择文件 ----------
+dropZone.addEventListener('click', () => {
+  if (!converting) fileInput.click();
+});
+dropZone.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter' || ev.key === ' ' || ev.key === 'Spacebar') {
+    ev.preventDefault();
+    if (!converting) fileInput.click();
+  }
+});
+fileInput.addEventListener('change', () => {
+  addFiles(fileInput.files);
+  fileInput.value = '';
+});
+
+['dragenter', 'dragover'].forEach((type) => {
+  dropZone.addEventListener(type, (ev) => {
+    ev.preventDefault();
+    if (!converting) dropZone.classList.add('dragover');
+  });
+});
+['dragleave', 'drop'].forEach((type) => {
+  dropZone.addEventListener(type, (ev) => {
+    ev.preventDefault();
+    dropZone.classList.remove('dragover');
+  });
+});
+dropZone.addEventListener('drop', (ev) => {
+  if (converting) return;
+  addFiles(ev.dataTransfer.files);
+});
+
+function addFiles(fileList) {
+  if (converting) return;
+  let added = 0;
+  for (const file of fileList) {
+    const ext = extOf(file.name);
+    // 同名同大小视为重复，避免拖两次出现两条
+    const dup = entries.some((e) => e.file.name === file.name && e.file.size === file.size);
+    if (dup) continue;
+    entries.push({
+      file,
+      ext,
+      supported: !!SUPPORTED[ext],
+      reason: SUPPORTED[ext] ? '' : `不支持 .${ext || '未知'} 格式`,
+    });
+    added++;
+  }
+  if (added === 0 && fileList.length) setStatus('文件已存在或不受支持', true);
+  else setStatus('');
+  renderQueue();
+}
+
+// ---------- 渲染队列 ----------
+function renderQueue() {
+  fileListEl.textContent = '';
+  const total = entries.length;
+  const usable = validEntries().length;
+  const invalid = total - usable;
+
+  entries.forEach((entry, index) => {
+    const li = el('li', 'file-item' + (entry.supported ? '' : ' invalid'));
+
+    const meta = SUPPORTED[entry.ext];
+    const badge = el('span', 'type-badge ' + (entry.supported ? entry.ext : 'unsupported'),
+      entry.supported ? meta.badge : '!');
+    li.appendChild(badge);
+
+    const body = el('div', 'file-meta');
+    body.appendChild(el('span', 'file-name', entry.file.name));
+    if (entry.supported) {
+      body.appendChild(el('span', 'file-sub', fmtSize(entry.file.size)));
+    } else {
+      body.appendChild(el('span', 'file-sub err', entry.reason));
+    }
+    li.appendChild(body);
+
+    const removeBtn = el('button', 'remove-btn', '×');
+    removeBtn.type = 'button';
+    removeBtn.title = '移除';
+    removeBtn.setAttribute('aria-label', '移除 ' + entry.file.name);
+    removeBtn.disabled = converting;
+    removeBtn.addEventListener('click', () => {
+      if (converting) return;
+      entries.splice(index, 1);
+      renderQueue();
+    });
+    li.appendChild(removeBtn);
+
+    fileListEl.appendChild(li);
+  });
+
+  // 上传区压缩态
+  dropZone.classList.toggle('compact', total > 0);
+  dropZone.classList.toggle('locked', converting);
+  dropZone.setAttribute('aria-disabled', converting ? 'true' : 'false');
+
+  // 队列头
+  queueHead.classList.toggle('hidden', total === 0);
+  if (total > 0) {
+    let text = `共 ${total} 个文件`;
+    if (invalid > 0) text += ` · ${invalid} 个不支持`;
+    queueSummary.textContent = text;
+  }
+  clearAllBtn.disabled = converting;
+
+  updateConvertBtn();
+}
+
+// ---------- 转换按钮状态 ----------
+function updateConvertBtn() {
+  if (converting) return;
+  const usable = validEntries().length;
+  convertBtn.disabled = usable === 0;
+  const target = FORMATS[outFormat];
+  convertBtn.textContent = usable === 0
+    ? '开始转换'
+    : `转换 ${usable} 个文件为 ${target.label}`;
+}
+
+function setConverting(on) {
+  converting = on;
+  if (on) {
+    convertBtn.disabled = true;
+    convertBtn.textContent = '';
+    convertBtn.appendChild(el('span', 'spinner'));
+    convertBtn.appendChild(document.createTextNode(' 转换中…'));
+  } else {
+    updateConvertBtn();
+  }
+  renderQueue();   // 同步锁定上传区与删除按钮
+}
+
+// ---------- 目标格式 ----------
+document.querySelectorAll('.fmt-card').forEach((card) => {
+  card.addEventListener('click', () => {
+    if (converting) return;
+    document.querySelectorAll('.fmt-card').forEach((c) => {
+      c.classList.remove('active');
+      c.setAttribute('aria-checked', 'false');
+    });
+    card.classList.add('active');
+    card.setAttribute('aria-checked', 'true');
+    outFormat = card.dataset.fmt;
+    updateConvertBtn();
   });
 });
 
-// —— 转换 ——
+// ---------- 清空队列 ----------
+clearAllBtn.addEventListener('click', () => {
+  if (converting) return;
+  entries = [];
+  renderQueue();
+  setStatus('');
+});
+
+// ---------- 执行转换 ----------
 convertBtn.addEventListener('click', async () => {
-  if (!selectedFiles.length) return;
-  convertBtn.disabled = true;
+  const usable = validEntries();
+  if (!usable.length || converting) return;
+
+  setConverting(true);
   resultCard.classList.add('hidden');
   setStatus('正在转换，请稍候…');
 
   const form = new FormData();
-  selectedFiles.forEach((f) => form.append('files', f));
+  usable.forEach((entry) => form.append('files', entry.file));
   form.append('out_format', outFormat);
 
   try {
@@ -108,46 +242,82 @@ convertBtn.addEventListener('click', async () => {
     renderResults(data);
     setStatus('');
   } catch (err) {
-    setStatus('❌ ' + err.message, true);
+    setStatus('转换失败：' + err.message, true);
   } finally {
-    convertBtn.disabled = selectedFiles.length === 0;
+    setConverting(false);
   }
 });
 
-const FMT_LABEL = { md: 'Markdown', docx: 'Word', xlsx: 'Excel', pptx: 'PPT', pdf: 'PDF' };
-
+// ---------- 渲染结果 ----------
 function renderResults(data) {
-  resultCard.classList.remove('hidden');
-  resultListEl.innerHTML = '';
-  let okCount = 0;
+  const target = FORMATS[data.out_format] || { label: data.out_format, ext: '' };
+  const results = data.results || [];
+  const okCount = results.filter((r) => r.ok).length;
+  const errCount = results.length - okCount;
 
-  data.results.forEach((r) => {
-    const li = document.createElement('li');
-    li.className = 'result-item';
-    const inType = SUPPORTED[(r.input_ext || '').replace('.', '')] || '?';
+  resultCard.classList.remove('hidden');
+  resultListEl.textContent = '';
+
+  // 汇总
+  resultSummary.textContent = '';
+  if (okCount) {
+    resultSummary.appendChild(el('span', 'n-ok', `${okCount} 个成功`));
+  }
+  if (errCount) {
+    if (okCount) resultSummary.appendChild(document.createTextNode(' · '));
+    resultSummary.appendChild(el('span', 'n-err', `${errCount} 个失败`));
+  }
+  resultSummary.appendChild(document.createTextNode(` · 目标格式 ${target.label}`));
+
+  results.forEach((r) => {
+    const li = el('li', 'result-item ' + (r.ok ? 'ok' : 'err'));
+
+    const badgeText = TARGET_BADGE[data.out_format] || '?';
+    li.appendChild(el('span', 'type-badge ' + (r.ok ? data.out_format : 'unsupported'),
+      r.ok ? badgeText : '!'));
+
+    const main = el('div', 'result-main');
     if (r.ok) {
-      okCount++;
-      li.innerHTML = `
-        <div class="result-main">
-          <div class="result-name" title="${r.input_name}">${inType} · ${r.input_name}</div>
-          <div class="result-sub ok">✓ 已转换为 ${FMT_LABEL[data.out_format]}：${r.out_name}${r.has_assets ? '（含图片，将打包下载）' : ''}</div>
-        </div>
-        <a class="download-link" href="${r.download_url}" download>下载</a>`;
+      main.appendChild(el('div', 'result-name', r.out_name || r.input_name));
+      const sub = `来自 ${r.input_name}` + (r.has_assets ? ' · 含图片，将打包下载' : '');
+      main.appendChild(el('div', 'result-sub', sub));
     } else {
-      li.innerHTML = `
-        <div class="result-main">
-          <div class="result-name" title="${r.input_name}">${inType} · ${r.input_name}</div>
-          <div class="result-sub err">✗ ${r.error || '转换失败'}</div>
-        </div>`;
+      main.appendChild(el('div', 'result-name', r.input_name));
+      main.appendChild(el('div', 'result-sub err', r.error || '转换失败'));
     }
+    li.appendChild(main);
+
+    if (r.ok && r.download_url) {
+      const link = el('a', 'btn ghost small', '下载');
+      link.href = r.download_url;
+      link.setAttribute('download', '');
+      li.appendChild(link);
+    }
+
     resultListEl.appendChild(li);
   });
 
-  if (okCount > 1) {
+  // 打包下载
+  if (okCount > 1 && data.batch_download_url) {
     batchDownloadBtn.classList.remove('hidden');
     batchDownloadBtn.href = data.batch_download_url;
+    batchDownloadBtn.textContent = `打包下载（${okCount} 个文件）`;
   } else {
     batchDownloadBtn.classList.add('hidden');
   }
+
   resultCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
+
+// ---------- 继续下一批 ----------
+againBtn.addEventListener('click', () => {
+  if (converting) return;
+  entries = [];
+  resultCard.classList.add('hidden');
+  renderQueue();
+  setStatus('');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+});
+
+// ---------- 初始化 ----------
+updateConvertBtn();
